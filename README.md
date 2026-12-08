@@ -21,7 +21,7 @@ the verification email.
 | `GET /api/health` | none | Liveness and readiness |
 | `GET /api/verify` | none | Target of the emailed link; the token is the credential |
 | `GET /api/authz` | Traefik ForwardAuth | `verify-gate` target for every app router; also reachable under the mpass-auth `/api/*` router |
-| `GET /api/me` | mpass-auth | The portal's verification state for the caller |
+| `GET /api/me` | mpass-auth | The caller's mPass id and verification state, for the portal |
 | `POST /api/email` | mpass-auth | Submit an address to verify |
 | `POST /api/email/resend` | mpass-auth | Resend the verification email |
 | `POST /api/dismiss` | mpass-auth | Retired, always 410 |

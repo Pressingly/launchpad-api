@@ -161,7 +161,7 @@ async def get_me(x_auth_request_preferred_username: str = Header(default="")):
     user = await db.fetch_user(sid)
 
     if user is None:
-        return UserStateResponse(state="not_collected")
+        return UserStateResponse(state="not_collected", mpass_id=sid)
 
     # The relinking branch comes first because pending_relink means HELD,
     # regardless of `verified`. An earlier version of this comment said a
@@ -174,6 +174,7 @@ async def get_me(x_auth_request_preferred_username: str = Header(default="")):
     if user["relink_state"] == "pending_relink":
         return UserStateResponse(
             state="relinking",
+            mpass_id=sid,
             # Included so the panel can name the address being set up.
             email=user["real_email"],
             display_name=user["display_name"],
@@ -187,6 +188,7 @@ async def get_me(x_auth_request_preferred_username: str = Header(default="")):
     if user["relink_state"] == "relink_failed":
         return UserStateResponse(
             state="relink_failed",
+            mpass_id=sid,
             email=user["real_email"],
             display_name=user["display_name"],
         )
@@ -194,6 +196,7 @@ async def get_me(x_auth_request_preferred_username: str = Header(default="")):
     if user["verified"]:
         return UserStateResponse(
             state="verified",
+            mpass_id=sid,
             email=user["real_email"],
             display_name=user["display_name"],
             verified_at=user["verified_at"],
@@ -206,6 +209,7 @@ async def get_me(x_auth_request_preferred_username: str = Header(default="")):
     # form from /api/me would blank a name the user had already given.
     return UserStateResponse(
         state="pending_verification",
+        mpass_id=sid,
         email=user["real_email"],
         display_name=user["display_name"],
         verification_expires_at=user["verification_expires"],
