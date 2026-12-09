@@ -7,10 +7,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import quote
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
-from src import consent_text, db, rate_limit
+from src import consent_text, db, email_sender, rate_limit
 from src.gate import GateAction, decide_gate, verified_state
 from src.gate import evict as gate_evict
 from src.config import RELINK_SKIP, settings
@@ -407,10 +407,36 @@ async def authz(
     )
 
 
+async def _deliver_verification_email(
+    purpose: str,
+    sid: str,
+    to_email: str,
+    display_name: Optional[str],
+    raw_token: str,
+) -> None:
+    """Background task: send the mail after the response has gone out.
+
+    A failure only logs. The row stays pending_verification, so the portal keeps
+    offering resend, which issues a fresh token and a fresh send.
+    """
+    try:
+        await email_sender.send_verification_email(
+            to_email=to_email,
+            display_name=display_name,
+            verification_token=raw_token,
+        )
+    except Exception as exc:
+        logger.warning(
+            "%s email send failed for sid=%s: %s",
+            purpose, sid, email_sender.describe_smtp_error(exc),
+        )
+
+
 @app.post("/api/email", status_code=202)
 async def submit_email(
     payload: EmailSubmitRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
     x_auth_request_preferred_username: str = Header(default=""),
 ):
     sid = extract_synthetic_id(x_auth_request_preferred_username)
@@ -508,18 +534,14 @@ async def submit_email(
             "verification_expires_at": expires.isoformat(),
         }
 
-    try:
-        from src.email_sender import send_verification_email
-        await send_verification_email(
-            to_email=str(payload.email),
-            display_name=payload.display_name,
-            verification_token=raw_token,
-        )
-    except Exception as exc:
-        logger.warning(
-            "verification email send failed for sid=%s: %s: %s",
-            sid, type(exc).__name__, exc,
-        )
+    background_tasks.add_task(
+        _deliver_verification_email,
+        purpose="verification",
+        sid=sid,
+        to_email=str(payload.email),
+        display_name=payload.display_name,
+        raw_token=raw_token,
+    )
 
     return {
         "state": "pending_verification",
@@ -595,7 +617,11 @@ async def verify_email(token: str, request: Request):
 
 
 @app.post("/api/email/resend")
-async def resend_verification(request: Request, x_auth_request_preferred_username: str = Header(default="")):
+async def resend_verification(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    x_auth_request_preferred_username: str = Header(default=""),
+):
     sid = extract_synthetic_id(x_auth_request_preferred_username)
 
     # After the squatting fix an unverified claim no longer blocks anyone, so a
@@ -632,18 +658,14 @@ async def resend_verification(request: Request, x_auth_request_preferred_usernam
         raise HTTPException(status_code=409, detail="Already verified")
 
     await rate_limit.consume("resend", sid)
-    try:
-        from src.email_sender import send_verification_email
-        await send_verification_email(
-            to_email=user["real_email"],
-            display_name=user["display_name"],
-            verification_token=raw_token,
-        )
-    except Exception as exc:
-        logger.warning(
-            "resend email send failed for sid=%s: %s: %s",
-            sid, type(exc).__name__, exc,
-        )
+    background_tasks.add_task(
+        _deliver_verification_email,
+        purpose="resend",
+        sid=sid,
+        to_email=user["real_email"],
+        display_name=user["display_name"],
+        raw_token=raw_token,
+    )
 
     return {"status": "ok"}
 
