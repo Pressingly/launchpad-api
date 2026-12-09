@@ -86,15 +86,17 @@ async def test_submit_response_completes_while_the_send_is_still_running(
             response_finished.set()
 
     app_call = asyncio.create_task(app(_http_scope("/api/email", sid), receive, send))
-    await asyncio.wait_for(response_finished.wait(), timeout=5)
-    await asyncio.wait_for(sender.started.wait(), timeout=5)
+    try:
+        await asyncio.wait_for(response_finished.wait(), timeout=5)
+        await asyncio.wait_for(sender.started.wait(), timeout=5)
 
-    assert not app_call.done()
-    assert sent[0]["status"] == 202
-    assert json.loads(sent[1]["body"])["state"] == "pending_verification"
+        assert not app_call.done()
+        assert sent[0]["status"] == 202
+        assert json.loads(sent[1]["body"])["state"] == "pending_verification"
+    finally:
+        sender.release.set()
+        await asyncio.wait_for(app_call, timeout=5)
 
-    sender.release.set()
-    await asyncio.wait_for(app_call, timeout=5)
     assert len(sender.calls) == 1
 
 
@@ -143,6 +145,7 @@ async def test_resend_after_a_failed_send_schedules_a_fresh_one(
     )
     with caplog.at_level(logging.WARNING):
         assert (await submit(client, sid, email)).status_code == 202
+    assert f"verification email send failed for sid={sid}: ConnectionError" in caplog.text
 
     sender = _RecordingSender()
     monkeypatch.setattr(email_sender, "send_verification_email", sender)

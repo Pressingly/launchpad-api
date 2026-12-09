@@ -178,3 +178,13 @@ def test_describe_smtp_error_omits_the_message():
 
     assert address not in email_sender.describe_smtp_error(refused)
     assert email_sender.describe_smtp_error(rejected) == "SMTPResponseException (code 554)"
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_smtp_timeout_must_be_positive(monkeypatch, value):
+    from pydantic import ValidationError
+    from src.config import Settings
+
+    monkeypatch.setenv("SMTP_TIMEOUT_SECONDS", value)
+    with pytest.raises(ValidationError):
+        Settings()
