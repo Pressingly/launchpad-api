@@ -1,5 +1,5 @@
 """Configuration loaded from environment variables."""
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
 # LAUNCHPAD_RELINK_RUNNER value for installs where no user has an app account
@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     smtp_user: str = ""
     smtp_password: str = ""
     smtp_use_tls: bool = False
+    # Per SMTP operation (connect, STARTTLS, each command), not the whole send.
+    # aiosmtplib's own default is 60s.
+    smtp_timeout_seconds: float = Field(default=10.0, gt=0)
     from_address: str = "noreply@askii.ai"
     from_name: str = "FOSS Launchpad"
 

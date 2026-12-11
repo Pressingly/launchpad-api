@@ -46,8 +46,16 @@ def test_email_submit_request_display_name_max_length():
 
 
 def test_user_state_response_not_collected():
-    resp = UserStateResponse(state="not_collected")
-    assert resp.model_dump(exclude_none=True) == {"state": "not_collected"}
+    resp = UserStateResponse(state="not_collected", mpass_id="1020010000027870")
+    assert resp.model_dump(exclude_none=True) == {
+        "state": "not_collected",
+        "mpass_id": "1020010000027870",
+    }
+
+
+def test_user_state_response_requires_the_mpass_id():
+    with pytest.raises(ValidationError):
+        UserStateResponse(state="not_collected")
 
 
 def test_email_submit_request_blank_display_name_becomes_none():
@@ -109,6 +117,7 @@ def test_email_submit_request_rejects_control_characters(bad):
 def test_user_state_response_pending_carries_display_name():
     resp = UserStateResponse(
         state="pending_verification",
+        mpass_id="1020010000027870",
         email="jane@example.com",
         display_name="Jane",
     )

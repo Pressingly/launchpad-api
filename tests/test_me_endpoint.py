@@ -12,7 +12,7 @@ async def test_me_returns_not_collected(client, cleanup_test_users):
         headers={"X-Auth-Request-Preferred-Username": f"{sid}"},
     )
     assert response.status_code == 200
-    assert response.json() == {"state": "not_collected"}
+    assert response.json() == {"state": "not_collected", "mpass_id": sid}
 
 
 async def test_me_returns_pending_verification(client, cleanup_test_users):
@@ -26,6 +26,7 @@ async def test_me_returns_pending_verification(client, cleanup_test_users):
     assert response.status_code == 200
     body = response.json()
     assert body["state"] == "pending_verification"
+    assert body["mpass_id"] == sid
     assert body["email"] == "jane@example.com"
     assert body["verification_expires_at"] is not None
 
@@ -48,6 +49,7 @@ async def test_me_returns_relinking_after_the_link_is_clicked(
     assert response.status_code == 200
     body = response.json()
     assert body["state"] == "relinking"
+    assert body["mpass_id"] == sid
     # The panel names the address being set up.
     assert body["email"] == "jane@example.com"
 
@@ -78,6 +80,7 @@ async def test_me_returns_relink_failed(client, cleanup_test_users):
     assert response.status_code == 200
     body = response.json()
     assert body["state"] == "relink_failed"
+    assert body["mpass_id"] == sid
     assert body["email"] == "jane@example.com"
     # The refusal detail can name another account's address -- not the
     # caller's business, so it must never appear in this response.
@@ -164,6 +167,7 @@ async def test_me_returns_verified(client, cleanup_test_users):
     assert response.status_code == 200
     body = response.json()
     assert body["state"] == "verified"
+    assert body["mpass_id"] == sid
     assert body["email"] == "jane@example.com"
     assert body["verified_at"] is not None
 

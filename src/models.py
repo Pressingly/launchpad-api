@@ -67,6 +67,7 @@ class UserStateResponse(BaseModel):
         "not_collected", "pending_verification", "relinking", "relink_failed",
         "verified",
     ]
+    mpass_id: str
     email: Optional[str] = None
     display_name: Optional[str] = None
     verification_expires_at: Optional[datetime] = None
