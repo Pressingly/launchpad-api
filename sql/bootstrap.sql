@@ -1,8 +1,9 @@
 -- =============================================================================
 -- launchpad bootstrap: the database and the two LOGIN roles. Needs a superuser,
--- which is why it is the deployment's step and not the image's. Run it with psql
--- before `python -m src.migrate`, from Ansible, a Kubernetes Job on a postgres
--- image, or by hand:
+-- or on managed Postgres its CREATEDB + CREATEROLE admin (AlloyDB's
+-- alloydbsuperuser), which is why it is the deployment's step and not the
+-- image's. Run it with psql before `python -m src.migrate`, from Ansible, a
+-- Kubernetes Job on a postgres image, or by hand:
 --
 --   LAUNCHPAD_DB_PASSWORD=... LAUNCHPAD_MPASS_DB_PASSWORD=... \
 --     psql "postgresql://postgres:<pw>@<host>:5432/postgres" -f sql/bootstrap.sql
@@ -65,15 +66,30 @@ GRANT CONNECT ON DATABASE launchpad TO launchpad_api_user, mpass_auth_user;
 -- Post-condition. Both halves of "can authenticate", because they fail
 -- independently: an empty password strips rolpassword, and NOLOGIN blocks a
 -- role that has one.
+--
+-- Only a true superuser can read pg_authid. Managed Postgres hands out a
+-- CREATEROLE admin instead (alloydbsuperuser on AlloyDB, cloudsqlsuperuser on
+-- Cloud SQL, rds_superuser on RDS), and pg_roles masks rolpassword. There only
+-- the NOLOGIN half can be checked here; the empty-password guard at the top
+-- already refused the other before anything changed.
 DO $$
 DECLARE
     unauthenticated TEXT;
 BEGIN
-    SELECT string_agg(rolname, ', ')
-      INTO unauthenticated
-      FROM pg_authid
-     WHERE rolname IN ('launchpad_api_user', 'mpass_auth_user')
-       AND (rolpassword IS NULL OR NOT rolcanlogin);
+    IF has_table_privilege('pg_catalog.pg_authid', 'SELECT') THEN
+        SELECT string_agg(rolname, ', ')
+          INTO unauthenticated
+          FROM pg_authid
+         WHERE rolname IN ('launchpad_api_user', 'mpass_auth_user')
+           AND (rolpassword IS NULL OR NOT rolcanlogin);
+    ELSE
+        RAISE NOTICE 'Not a superuser, so pg_authid is unreadable: checking LOGIN only. The empty-password guard covered the passwords.';
+        SELECT string_agg(rolname, ', ')
+          INTO unauthenticated
+          FROM pg_roles
+         WHERE rolname IN ('launchpad_api_user', 'mpass_auth_user')
+           AND NOT rolcanlogin;
+    END IF;
 
     IF unauthenticated IS NOT NULL THEN
         RAISE EXCEPTION
