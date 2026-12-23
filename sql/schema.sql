@@ -328,6 +328,25 @@ END
 $do$;
 
 -- -----------------------------------------------------------------------------
+-- smbs: the companies a shared launchpad-api serves (LAUNCHPAD_SHARED_MODE);
+-- empty and unread otherwise. smb_key is the label in <app>.<smb>.<domain>.
+-- corporate_id is unique so that one company's sign-in can never open two
+-- hosts. Rows are paused, never deleted.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS smbs (
+    smb_key       TEXT        PRIMARY KEY
+        CONSTRAINT smbs_smb_key_check CHECK (smb_key ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'),
+    corporate_id  TEXT        NOT NULL UNIQUE
+        CONSTRAINT smbs_corporate_id_check CHECK (corporate_id ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'),
+    name          TEXT        NOT NULL,
+    active        BOOLEAN     NOT NULL,
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+COMMENT ON COLUMN smbs.corporate_id IS
+    'The Cognito custom:corporate_id claim, compared verbatim.';
+
+-- -----------------------------------------------------------------------------
 -- Grants. No UPDATE or DELETE on the audit table: it is the consent record this
 -- feature exists to produce, and a leaked launchpad_api_user credential must not
 -- be able to erase it. mpass_auth_user gets a column-level SELECT because its
@@ -359,6 +378,10 @@ GRANT SELECT, INSERT                 ON foss_users_audit  TO launchpad_api_user;
 GRANT USAGE ON SEQUENCE foss_users_audit_id_seq           TO launchpad_api_user;
 
 GRANT SELECT (synthetic_id, real_email, verified) ON foss_users TO mpass_auth_user;
+
+-- Read-only: whoever can write smbs decides which SMB may open which host.
+REVOKE ALL ON smbs FROM launchpad_api_user, mpass_auth_user;
+GRANT SELECT                         ON smbs              TO launchpad_api_user;
 
 REVOKE ALL ON buzz_identities FROM launchpad_api_user, mpass_auth_user;
 GRANT SELECT                         ON buzz_identities   TO launchpad_api_user;

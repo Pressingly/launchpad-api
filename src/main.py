@@ -10,7 +10,7 @@ from urllib.parse import quote
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
-from src import consent_text, db, email_sender, rate_limit
+from src import consent_text, db, email_sender, rate_limit, shared
 from src.gate import GateAction, decide_gate, verified_state
 from src.gate import evict as gate_evict
 from src.config import RELINK_SKIP, settings
@@ -56,11 +56,13 @@ async def lifespan(app: FastAPI):
     # In lifespan rather than at import: the module must stay importable without
     # a database password so tests that do not need one can run.
     _require_db_password()
+    shared.require_settings()
     _warn_if_dev_smtp_in_prod(settings.smtp_host)
     yield
 
 
 app = FastAPI(title="launchpad-api", docs_url=None, redoc_url=None, lifespan=lifespan)
+app.include_router(shared.router)
 
 
 def _client_ip(request: Request) -> Optional[str]:
@@ -232,6 +234,15 @@ async def authz(
     proto = request.headers.get("x-forwarded-proto", settings.platform_protocol)
     host = request.headers.get("x-forwarded-host", settings.platform_domain)
     wants_html = "text/html" in request.headers.get("accept", "")
+
+    if settings.launchpad_shared_mode:
+        # First, so that no branch below can answer for another SMB's host.
+        refusal = await shared.smb_refusal(request)
+        if refusal is not None:
+            return refusal
+        # With trustForwardHeader: false Traefik reports its own hop, which is
+        # plain HTTP behind the load balancer.
+        proto = settings.platform_protocol
 
     if not sid:
         # mpass-auth-proxy only stamps preferred_username when it RE-SIGNS the

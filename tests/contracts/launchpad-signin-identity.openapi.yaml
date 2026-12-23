@@ -1,0 +1,72 @@
+# What the shared launchpad-api must offer the broker for the Appbox client (kind: shared_smb).
+# Proposed by foss-signin-broker; launchpad-api has not built it yet. The tests here validate every
+# fake reply against this file, so the two repos can each test against the same contract.
+openapi: 3.1.0
+info:
+  title: launchpad-api, sign-in identity for foss-signin-broker
+  version: 0.1.0
+paths:
+  /internal/signin/identity:
+    post:
+      summary: Is this SMB known, and what is this person's verified email?
+      description: >
+        Called once per sign-in and once per refresh (about hourly per signed-in user), with a 3 s timeout
+        and no retry. In-cluster only, never routed from outside. Must not cache a "no" beyond a few
+        seconds. Do not log the email.
+      security: [{ brokerToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IdentityQuery" }
+      responses:
+        "200":
+          description: The SMB is known and active. Also the answer for a person launchpad has never seen (email_verified false).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Identity" }
+        "404":
+          description: >
+            The SMB is not on the list, or is paused or removed. The broker refuses the sign-in and ends the
+            session. A 404 with any other body counts as "could not ask".
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UnknownCorporate" }
+        "401":
+          description: Missing or wrong token. The broker treats this, and every other status, as "could not ask".
+        "503":
+          description: The database could not be read. Never answer email_verified false because a lookup failed.
+components:
+  securitySchemes:
+    brokerToken: { type: http, scheme: bearer }
+  schemas:
+    IdentityQuery:
+      type: object
+      additionalProperties: false
+      required: [mpass_id, corporate_id]
+      properties:
+        mpass_id: { type: string, description: "The Cognito cognito:username; foss_users.synthetic_id." }
+        corporate_id: { type: string, description: "custom:corporate_id, compared verbatim." }
+    Identity:
+      type: object
+      required: [mpass_id, corporate_id, email_verified, email]
+      properties:
+        mpass_id: { type: string, description: Echo of the request. }
+        corporate_id: { type: string, description: Echo of the request. }
+        email_verified: { type: boolean, description: "foss_users.verified." }
+        email:
+          type: [string, "null"]
+          description: >
+            foss_users.real_email, byte for byte, when verified; null otherwise. The broker, not launchpad,
+            builds <mpass-id>@<SYNTHETIC_EMAIL_DOMAIN> for a person with no verified email. That
+            domain also has ordinary mailboxes, which are returned like any other address. launchpad guarantees
+            that a verified address on it is never another person's <mpass-id>@ (compared ignoring case). The
+            broker refuses only a local part of exactly 16 digits, the mPass id format, that is not mpass_id.
+      oneOf:
+        - properties: { email_verified: { const: true }, email: { type: string } }
+        - properties: { email_verified: { const: false }, email: { type: "null" } }
+    UnknownCorporate:
+      type: object
+      required: [error]
+      properties:
+        error: { const: unknown_corporate }

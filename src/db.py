@@ -121,6 +121,17 @@ async def fetch_user(synthetic_id: str) -> Optional[dict]:
     return dict(row) if row else None
 
 
+async def fetch_verified_email(synthetic_id: str) -> Optional[str]:
+    """The address the apps know this person by, or None when they have not
+    verified one. The same query mpass-auth-proxy runs."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchval(
+            "SELECT real_email FROM foss_users WHERE synthetic_id = $1 AND verified = TRUE",
+            synthetic_id,
+        )
+
+
 async def _insert_audit(
     conn: asyncpg.Connection,
     synthetic_id: str,
