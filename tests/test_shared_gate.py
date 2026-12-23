@@ -3,7 +3,7 @@ import pytest
 
 from src import db, gate, shared, smbs
 from src.config import settings
-from tests.conftest import new_email, new_sid, seed_relinked
+from tests.conftest import new_email, new_sid, seed_pending, seed_relinked
 from tests.shared_mode import (  # noqa: F401 (shared_mode is a fixture)
     ACTIVE, CORPORATE_IDS, OTHER, PAUSED, PORTAL, UNLISTED_CORPORATE_ID, gate_headers,
     shared_mode,
@@ -197,6 +197,16 @@ async def test_a_stale_session_signs_in_again_on_the_same_app_over_https(client,
     assert response.headers["location"] == (
         f"https://{host}/oauth2/sign_in?rd=https%3A%2F%2F{host}%2F"
     )
+
+
+async def test_verification_goes_through_the_shared_portal(client, shared_mode):
+    assert settings.verification_url_base == f"https://{PORTAL}/api/verify"
+    sid = new_sid()
+    await seed_pending(sid, new_email(), f"tok-{sid}")
+
+    response = await client.get(f"/api/verify?token=tok-{sid}", follow_redirects=False)
+
+    assert response.headers["location"] == f"https://{PORTAL}/?relinking=1"
 
 
 async def test_shared_mode_is_off_by_default_and_then_the_smb_is_not_looked_at(
