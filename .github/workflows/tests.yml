@@ -65,6 +65,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Twice: first as a CREATEDB + CREATEROLE admin that is not a superuser
+      # and cannot read pg_authid, the way managed Postgres (AlloyDB's
+      # alloydbsuperuser) runs it, then again as superuser to prove it is
+      # idempotent and to exercise the full post-condition.
       - name: Bootstrap the database and roles
         env:
           PGPASSWORD: pw
@@ -73,6 +77,9 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends postgresql-client
+          psql -h postgres -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE managed_admin WITH LOGIN CREATEDB CREATEROLE PASSWORD 'pw'"
+          psql -h postgres -U managed_admin -d postgres -f sql/bootstrap.sql
           psql -h postgres -U postgres -d postgres -f sql/bootstrap.sql
 
       - name: Install dependencies
