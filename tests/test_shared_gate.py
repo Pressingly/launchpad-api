@@ -3,6 +3,7 @@ import pytest
 
 from src import db, gate, shared, smbs
 from src.config import settings
+from src.main import app
 from tests.conftest import new_email, new_sid, seed_pending, seed_relinked
 from tests.shared_mode import (  # noqa: F401 (shared_mode is a fixture)
     ACTIVE, CORPORATE_IDS, OTHER, PAUSED, PORTAL, UNLISTED_CORPORATE_ID, gate_headers,
@@ -219,6 +220,24 @@ async def test_shared_mode_is_off_by_default_and_then_the_smb_is_not_looked_at(
     response = await _ask(client, gate_headers(sid, email, UNKNOWN, "someone-else"))
 
     assert response.status_code == 200
+
+
+async def test_the_lock_runs_before_the_missing_identity_branch(client, shared_mode):
+    """A session without an mPass id is redirected to sign in, but not on a host
+    that belongs to another SMB."""
+    headers = gate_headers("", new_email(), OTHER, CORPORATE_IDS[ACTIVE])
+
+    _assert_denied(await _ask(client, headers))
+    own = {**headers, "X-Auth-Request-Groups": CORPORATE_IDS[OTHER]}
+    assert (await _ask(client, own)).status_code == 302
+
+
+async def test_the_service_checks_its_shared_settings_when_it_starts(monkeypatch):
+    monkeypatch.setattr(settings, "launchpad_shared_mode", True)
+    monkeypatch.setattr(settings, "launchpad_broker_token", "")
+    with pytest.raises(RuntimeError, match="LAUNCHPAD_BROKER_TOKEN"):
+        async with app.router.lifespan_context(app):
+            pass
 
 
 @pytest.mark.parametrize("token,domain,starts", [

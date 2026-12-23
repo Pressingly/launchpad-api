@@ -58,7 +58,10 @@ components:
           type: [string, "null"]
           description: >
             foss_users.real_email, byte for byte, when verified; null otherwise. The broker, not launchpad,
-            builds <mpass-id>@<SYNTHETIC_EMAIL_DOMAIN> for a person with no verified email.
+            builds <mpass-id>@<SYNTHETIC_EMAIL_DOMAIN> for a person with no verified email. That
+            domain also has ordinary mailboxes, which are returned like any other address. launchpad guarantees
+            that a verified address on it is never another person's <mpass-id>@ (compared ignoring case). The
+            broker refuses only a local part of exactly 16 digits, the mPass id format, that is not mpass_id.
       oneOf:
         - properties: { email_verified: { const: true }, email: { type: string } }
         - properties: { email_verified: { const: false }, email: { type: "null" } }

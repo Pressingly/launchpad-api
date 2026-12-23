@@ -84,16 +84,28 @@ exactly that SMB's corporate ID and the SMB is active. Otherwise 403
 SMB read from the database is remembered for `GATE_CACHE_TTL_SECONDS`, so pausing
 one takes up to that long at the gate.
 
-**The deployment must:**
+**What the shared chart's CI must assert.** The gate cannot detect all of these
+itself. On the rendered manifests, for **every** router that has `verify-gate`:
 
-- set `trustForwardHeader: false` on the `verify-gate` middleware. With `true`,
-  Traefik v3.2.0 passes on the `X-Forwarded-Host` the client sent, because its
-  entry point trusts the load balancer's addresses, and a client could name its
-  own SMB's host while opening another's. The gate answers 503
-  `gate_misconfigured` to every request that shows this setting is wrong;
-- keep `X-Auth-Request-Groups` in the `authResponseHeaders` of the oauth2-proxy
-  middleware, in front of the gate, with `OIDC_GROUPS_CLAIM=custom:corporate_id`;
-- put the gate on every app router.
+1. `verify-gate` has `trustForwardHeader: false`. With `true`, Traefik v3.2.0
+   passes on the `X-Forwarded-Host` the client sent, because its entry point
+   trusts the load balancer's addresses, and a client could name its own SMB's
+   host while opening another's. The gate answers 503 `gate_misconfigured` when
+   it sees the address chain this setting produces, but not for a request that
+   arrives without `X-Forwarded-For`.
+2. Its middlewares include, in this order: one that empties the client's
+   `X-Auth-Request-Groups`, `-Preferred-Username`, `-Email`, `-User` and
+   `-Access-Token`; the oauth2-proxy ForwardAuth; `verify-gate`.
+3. That ForwardAuth lists all five headers in `authResponseHeaders`. If
+   `X-Auth-Request-Groups` is missing there and is not emptied first, the gate
+   believes the value the client sent.
+4. Its rule names exactly one host, `<app>.<smb>.<PLATFORM_DOMAIN>`, and its
+   service is that same SMB's app. The gate checks the host, not where the
+   router sends the request.
+
+And for every router on an app host **without** `verify-gate`: it is on a reviewed
+list of public routes, and it empties the same five headers. The gate does nothing
+there. oauth2-proxy also needs `OIDC_GROUPS_CLAIM=custom:corporate_id`.
 
 **The SMB list** is the `smbs` table, filled from a reviewed JSON file:
 
@@ -103,7 +115,8 @@ MIGRATE_DATABASE_URL=... python -m src.sync_smbs smbs.json --apply
 # [{"key": "acme", "corporate_id": "<uuid>", "name": "Acme", "active": true}]
 ```
 
-An SMB missing from the file is paused. A file, because SMBs are added by a
+An SMB missing from the file is paused and keeps its corporate ID, so a rename must
+also list the old key, paused, with another value. A file, because SMBs are added by a
 reviewed deployment change and foss-portal has no such feed today; a table,
 because then every replica agrees and pausing needs no restart. The service reads
 it only through `SmbDirectory` ([src/smbs.py](src/smbs.py)), and its own database
@@ -122,8 +135,14 @@ MERGE_TARGET_DATABASE_URL=... ACME_DSN=... BYTETECH_DSN=... \
 
 It reports people found in two SMBs, addresses verified by two people, and
 addresses that are someone else's synthetic address, and writes nothing without
-`--apply`, which refuses while any conflict is left. Only `foss_users` moves.
-Keep the tenants' databases: `foss_users_audit`, the consent record, stays there.
+`--apply`, which refuses while any conflict is left. It also lists every verified
+address on `SYNTHETIC_EMAIL_DOMAIN`: check that each is the person's own mailbox,
+because the script cannot recognise the mPass ID of somebody who is in no database.
+
+Only `foss_users` moves. Keep the tenants' databases, which still hold
+`foss_users_audit` (the consent record) and `buzz_identities` and `buzz_agents`
+(whose key is whose, and which keys are **revoked**). Do not turn Buzz on against
+the shared database before those two are moved: a revoked key would be unknown there.
 
 ## Database
 
@@ -187,9 +206,9 @@ builds the schema exactly as a deployment does, bootstrap then migrate, and
 runs `python -m pytest`. `TEST_ADMIN_DSN` points the schema and grant tests at a
 superuser connection.
 
-`tests/test_traefik_forwardauth.py` needs a Traefik v3.2.0 binary in `TRAEFIK_BIN`
-and is skipped without one, so CI does not run it. Run it before changing the
-Traefik version or the gate's middleware.
+`tests/test_traefik_forwardauth.py` runs a real Traefik v3.2.0. CI downloads it;
+elsewhere put the binary in `TRAEFIK_BIN`, or the file is skipped. Change the
+version there together with the deployed one.
 
 ## Docker
 

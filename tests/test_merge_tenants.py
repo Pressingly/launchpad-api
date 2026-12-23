@@ -1,4 +1,5 @@
 """The merge, against throwaway databases on the suite's own server."""
+import asyncio
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urlunsplit
 
@@ -149,6 +150,87 @@ async def test_exclude_leaves_one_row_behind(databases):
     assert (await merged(databases))["1"]["real_email"] == "one@example.com"
 
     assert "matches no row" in (await merge(apply=False, excluded=[("b", "77")])).conflicts[0]
+
+
+def _row(mpass_id, email, verified=True):
+    return {
+        "synthetic_id": mpass_id, "real_email": email, "display_name": None,
+        "verified": verified, "relink_state": "relinked" if verified else "none",
+    }
+
+
+def _plan(sources, excluded=()):
+    return merge_tenants.build_plan(
+        sources, [], set(excluded), settings.synthetic_email_domain
+    )
+
+
+def test_excluding_the_owner_does_not_hide_that_their_address_was_taken():
+    sources = {
+        "a": [_row("1", f"2@{settings.synthetic_email_domain}")],
+        "b": [_row("2", "two@example.com")],
+    }
+    expected = ["mPass 1 (a) has verified the synthetic address of mPass 2"]
+    assert _plan(sources).conflicts == expected
+    assert _plan(sources, [("b", "2")]).conflicts == expected
+    # Leaving behind the person who took it does settle it.
+    assert _plan(sources, [("a", "1")]).conflicts == []
+
+
+def test_an_id_is_matched_whatever_its_case():
+    plan = _plan({
+        "a": [_row("1", f"abc@{settings.synthetic_email_domain}")],
+        "b": [_row("ABC", "two@example.com")],
+    })
+    assert plan.conflicts == ["mPass 1 (a) has verified the synthetic address of mPass ABC"]
+
+
+def test_every_verified_address_on_the_synthetic_domain_is_listed_to_check():
+    domain = settings.synthetic_email_domain
+    plan = _plan({
+        "a": [_row("1", f"Jane@{domain}"), _row("2", "two@example.com")],
+        "b": [_row("3", f"9999999999999999@{domain}"), _row("4", f"x@{domain}", verified=False)],
+    })
+    assert plan.conflicts == []
+    assert plan.to_check == [f"mPass 1 (a): jane@{domain}", f"mPass 3 (b): 9999999999999999@{domain}"]
+
+
+async def test_the_command_prints_the_addresses_to_check(databases, monkeypatch, capsys):
+    await add(databases["merge_a"], "1", f"jane@{settings.synthetic_email_domain}")
+    monkeypatch.setenv("MERGE_TARGET_DATABASE_URL", dsn("merge_target"))
+    monkeypatch.setenv("A_DSN", dsn("merge_a"))
+    # main() runs its own event loop.
+    assert await asyncio.to_thread(merge_tenants.main, ["--source", "a=A_DSN"]) == 0
+    assert f"mPass 1 (a): jane@{settings.synthetic_email_domain}" in capsys.readouterr().out
+
+
+async def test_a_source_database_cannot_be_written(databases, monkeypatch):
+    async def write(conn):
+        await conn.execute("DELETE FROM foss_users")
+
+    monkeypatch.setattr(merge_tenants, "_read", write)
+    with pytest.raises(asyncpg.ReadOnlySQLTransactionError):
+        await merge_tenants._read_source(dsn("merge_a"))
+
+
+async def test_apply_waits_for_a_sign_up_in_progress_and_then_sees_it(databases, admin_conn):
+    """Without the table lock the plan is made before the sign-up commits."""
+    await add(databases["merge_a"], "1", f"2@{settings.synthetic_email_domain}")
+    sign_up = databases["merge_target"].transaction()
+    await sign_up.start()
+    await add(databases["merge_target"], "2", "two@example.com", verified=False)
+
+    merging = asyncio.create_task(merge(apply=True))
+    async with asyncio.timeout(10):
+        while not merging.done() and not await admin_conn.fetchval(
+            "SELECT count(*) FROM pg_stat_activity"
+            " WHERE datname = 'merge_target' AND wait_event_type = 'Lock'"
+        ):
+            await asyncio.sleep(0.02)
+    await sign_up.commit()
+
+    assert len((await merging).conflicts) == 1
+    assert set(await merged(databases)) == {"2"}
 
 
 def test_the_command_needs_its_databases_from_the_environment(monkeypatch, capsys):

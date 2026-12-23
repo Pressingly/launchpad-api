@@ -6,7 +6,9 @@ The file is the whole list:
 
     [{"key": "acme", "corporate_id": "<uuid>", "name": "Acme", "active": true}]
 
-An SMB missing from the file is paused, never deleted. Prints what would change
+An SMB missing from the file is paused, never deleted, and keeps its corporate
+ID. To rename one, list the new key with the corporate ID and the old key, paused,
+with any other unused value. Prints what would change
 and writes nothing without --apply. Uses the migration role because the service's
 own role may only read the table: a leaked service credential must not be able to
 let an SMB in.
@@ -67,6 +69,24 @@ async def sync(dsn: str, entries: list[SmbEntry], *, apply: bool) -> list[str]:
             wanted = {e.key: (e.corporate_id, e.name, e.active) for e in entries}
             for key, (corporate_id, name, _) in current.items():
                 wanted.setdefault(key, (corporate_id, name, False))
+
+            owners: dict[str, list[str]] = {}
+            for key, (corporate_id, _, _) in sorted(wanted.items()):
+                owners.setdefault(corporate_id, []).append(key)
+            for corporate_id, keys in owners.items():
+                if len(keys) > 1:
+                    raise SyncRefused(
+                        f"corporate ID {corporate_id} would belong to {' and '.join(keys)}. "
+                        "An SMB missing from the file keeps its corporate ID; to give it to "
+                        "another key, list the old key too, paused, with a different value."
+                    )
+            if apply:
+                # Two SMBs may swap IDs, and the column is unique row by row.
+                await conn.execute(
+                    "UPDATE smbs SET corporate_id = 'moving-' || md5(smb_key)"
+                    " WHERE smb_key = ANY($1::text[])",
+                    [key for key, old in current.items() if wanted[key][0] != old[0]],
+                )
 
             changes = []
             for key, new in sorted(wanted.items()):

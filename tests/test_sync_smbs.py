@@ -42,6 +42,40 @@ async def test_apply_adds_updates_and_pauses_what_is_missing(shared_mode):
     assert await _sync(entries, apply=False) == []
 
 
+async def _corporate_ids(conn):
+    rows = await conn.fetch("SELECT smb_key, corporate_id FROM smbs WHERE smb_key LIKE 'test-%'")
+    return dict(tuple(row) for row in rows)
+
+
+async def test_two_smbs_can_swap_corporate_ids(shared_mode):
+    swapped = [
+        {**entry(ACTIVE), "corporate_id": CORPORATE_IDS[OTHER]},
+        {**entry(OTHER), "corporate_id": CORPORATE_IDS[ACTIVE]},
+    ]
+    assert len(await _sync(swapped, apply=False)) == 2
+    await _sync(swapped, apply=True)
+    after = await _corporate_ids(shared_mode)
+    assert (after[ACTIVE], after[OTHER]) == (CORPORATE_IDS[OTHER], CORPORATE_IDS[ACTIVE])
+
+
+@pytest.mark.parametrize("apply", [False, True])
+async def test_a_rename_that_would_share_a_corporate_id_is_refused_by_the_dry_run_too(
+    shared_mode, apply
+):
+    before = await _corporate_ids(shared_mode)
+    renamed = {**entry(ACTIVE), "key": "test-renamed"}
+    with pytest.raises(sync_smbs.SyncRefused, match="test-active and test-renamed"):
+        await _sync([renamed, entry(OTHER)], apply=apply)
+    assert await _corporate_ids(shared_mode) == before
+
+
+async def test_a_rename_that_retires_the_old_key_works(shared_mode):
+    retired = {**entry(ACTIVE, active=False), "corporate_id": "retired-test-active"}
+    await _sync([{**entry(ACTIVE), "key": "test-renamed"}, retired, entry(OTHER)], apply=True)
+    assert (await _corporate_ids(shared_mode))["test-renamed"] == CORPORATE_IDS[ACTIVE]
+    assert (await _rows(shared_mode))[ACTIVE] is False
+
+
 @pytest.mark.parametrize("entries", [
     [],
     {},

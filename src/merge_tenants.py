@@ -12,9 +12,17 @@ report has any conflict: which of two rows is right is a human decision, made
 either in the source or with --exclude, which leaves one person's row behind
 (they verify again). Everything is written in one transaction.
 
-The report names people by mPass ID, never by address. Pending verification
+The report names people by mPass ID. The only addresses it shows are the verified
+ones on SYNTHETIC_EMAIL_DOMAIN, for a person to check: each must be that person's
+own mailbox, not the placeholder address of somebody the script cannot know.
+
+Pending verification
 links are not carried over, because they point at the tenant's old portal; the
-person asks for a new one. foss_users_audit stays in the tenants' databases.
+person asks for a new one.
+
+Only foss_users is copied. The tenants' databases must be kept, because they hold
+foss_users_audit (the consent record) and buzz_identities and buzz_agents (which
+person each Buzz key belongs to, and which keys are revoked).
 """
 import argparse
 import asyncio
@@ -48,6 +56,7 @@ class Plan:
     already_merged: int = 0
     per_smb: dict[str, int] = field(default_factory=dict)
     conflicts: list[str] = field(default_factory=list)
+    to_check: list[str] = field(default_factory=list)
 
 
 def build_plan(
@@ -90,10 +99,14 @@ def build_plan(
 
     everyone = [(TARGET, row) for row in target]
     everyone += [(smb, row) for smb, rows in kept.items() for row in rows]
+    # Excluded people too: leaving a row behind does not free that person's address.
     known_ids: dict[str, set[str]] = defaultdict(set)
+    for rows in (target, *sources.values()):
+        for row in rows:
+            known_ids[row["synthetic_id"].lower()].add(row["synthetic_id"])
+
     holders: dict[str, dict[str, str]] = defaultdict(dict)
     for where, row in everyone:
-        known_ids[row["synthetic_id"].lower()].add(row["synthetic_id"])
         if row["verified"]:
             holders[row["real_email"].lower()].setdefault(row["synthetic_id"], where)
 
@@ -107,6 +120,7 @@ def build_plan(
         if domain != synthetic_domain.lower():
             continue
         for mpass_id, where in sorted(people.items()):
+            plan.to_check.append(f"mPass {mpass_id} ({where}): {address}")
             others = known_ids.get(local_part, set()) - {mpass_id}
             if others:
                 plan.conflicts.append(
@@ -202,6 +216,10 @@ def main(argv: list[str] | None = None) -> int:
     for smb, count in plan.per_smb.items():
         print(f"{smb}: {count} people")
     print(f"already in the shared database: {plan.already_merged}")
+    if plan.to_check:
+        print(f"verified on {settings.synthetic_email_domain}; check each is the person's own mailbox:")
+        for line in sorted(plan.to_check):
+            print(f"  {line}")
     for conflict in plan.conflicts:
         print(f"CONFLICT: {conflict}")
     if plan.conflicts:
