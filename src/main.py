@@ -10,7 +10,7 @@ from urllib.parse import quote
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
-from src import consent_text, db, email_sender, rate_limit
+from src import consent_text, db, email_sender, rate_limit, shared
 from src.gate import GateAction, decide_gate, verified_state
 from src.gate import evict as gate_evict
 from src.config import RELINK_SKIP, settings
@@ -56,11 +56,13 @@ async def lifespan(app: FastAPI):
     # In lifespan rather than at import: the module must stay importable without
     # a database password so tests that do not need one can run.
     _require_db_password()
+    shared.require_settings()
     _warn_if_dev_smtp_in_prod(settings.smtp_host)
     yield
 
 
 app = FastAPI(title="launchpad-api", docs_url=None, redoc_url=None, lifespan=lifespan)
+app.include_router(shared.router)
 
 
 def _client_ip(request: Request) -> Optional[str]:
@@ -232,6 +234,15 @@ async def authz(
     proto = request.headers.get("x-forwarded-proto", settings.platform_protocol)
     host = request.headers.get("x-forwarded-host", settings.platform_domain)
     wants_html = "text/html" in request.headers.get("accept", "")
+
+    if settings.launchpad_shared_mode:
+        # First, so that no branch below can answer for another SMB's host.
+        refusal = await shared.smb_refusal(request)
+        if refusal is not None:
+            return refusal
+        # With trustForwardHeader: false Traefik reports its own hop, which is
+        # plain HTTP behind the load balancer.
+        proto = settings.platform_protocol
 
     if not sid:
         # mpass-auth-proxy only stamps preferred_username when it RE-SIGNS the
@@ -453,6 +464,16 @@ async def submit_email(
             ),
         )
 
+    # Said out loud, unlike the refusals below: it is the caller's own id.
+    if str(payload.email).lower() == f"{sid}@{settings.synthetic_email_domain}".lower():
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "This is the placeholder address of your mPass, not a mailbox. "
+                "Enter an email address where you receive mail."
+            ),
+        )
+
     # Checked, not consumed. Quota tracks messages sent, not requests received:
     # counting the 409 below would let a stale client re-clicking an error it
     # cannot resolve walk a user -- and eventually the platform-wide ceiling --
@@ -658,6 +679,11 @@ async def resend_verification(
         raise HTTPException(status_code=409, detail="Already verified")
 
     await rate_limit.consume("resend", sid)
+    if await db.address_taken(user["real_email"], sid):
+        # Same silence as submit_email, which did not send to it either.
+        logger.info("resend: address belongs to another account, suppressing send")
+        return {"status": "ok"}
+
     background_tasks.add_task(
         _deliver_verification_email,
         purpose="resend",

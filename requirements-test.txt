@@ -8,3 +8,6 @@
 httpx==0.27.2
 pytest==8.3.3
 pytest-asyncio==0.24.0
+# tests/test_signin_identity.py checks the broker's contract file against the route.
+jsonschema==4.23.0
+PyYAML==6.0.2
