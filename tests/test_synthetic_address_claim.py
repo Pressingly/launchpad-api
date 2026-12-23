@@ -1,5 +1,7 @@
-"""Nobody may verify <someone else's mPass id>@SYNTHETIC_EMAIL_DOMAIN: apps match
-accounts on the email, so it would sign them in as that person."""
+"""Nobody may verify <an mPass id>@SYNTHETIC_EMAIL_DOMAIN: apps match accounts on
+the email, so someone else's would sign them in as that person."""
+import secrets
+
 import pytest
 
 from src import db, email_sender
@@ -83,12 +85,104 @@ async def test_the_same_first_part_on_another_domain_is_not_affected(
     assert len(sent) == 1
 
 
-async def test_a_persons_own_synthetic_address_is_treated_as_before(
-    client, cleanup_test_users, sent
+def _mpass_number() -> str:
+    return "1" + "".join(secrets.choice("0123456789") for _ in range(15))
+
+
+def _accented(sid: str) -> str:
+    return sid.replace("e", "\u00e9", 1)
+
+
+def _full_width(sid: str) -> str:
+    return chr(ord(sid[0]) + 0xFEE0) + sid[1:]
+
+
+@pytest.mark.parametrize("claim", [
+    lambda known: _mpass_number(),
+    _accented,
+    _full_width,
+], ids=["mpass-number-never-seen", "accented", "full-width"])
+async def test_an_address_that_could_pass_for_a_synthetic_one_is_refused(
+    client, cleanup_test_users, monkeypatch, sent, claim
 ):
-    sid = new_sid()
-    await submit(client, sid, _synthetic(sid))
+    monkeypatch.setattr(settings, "launchpad_relink_runner", "skip")
+    known, sid = new_sid(), new_sid()
+    await seed_relinked(known, new_email())
+    address = _synthetic(claim(known))
+
+    assert (await submit(client, sid, address)).status_code == 202
+    assert sent == []
+
+    await seed_pending(sid, address, f"tok-{sid}")
+    response = await client.get(f"/api/verify?token=tok-{sid}", follow_redirects=False)
+    assert "verify_error=email_taken" in response.headers["location"]
+
+
+@pytest.mark.parametrize("first_part", [
+    "jane", "jane.doe", "o'brien", "jane+foss", "j", "2026", "100234",
+    "123456789012345", "12345678901234567", "a1234567890123456",
+])
+async def test_ordinary_first_parts_are_mailed(client, cleanup_test_users, sent, first_part):
+    address = _synthetic(first_part)
+    assert (await submit(client, new_sid(), address)).status_code == 202
+    assert [to for to, _ in sent] == [address]
+
+
+@pytest.mark.parametrize("first_part", ["1234567890123456", "jos\u00e9"])
+async def test_the_shape_rules_are_only_for_the_synthetic_domain(
+    client, cleanup_test_users, sent, first_part
+):
+    await submit(client, new_sid(), f"{first_part}@example.com")
     assert len(sent) == 1
+
+
+@pytest.mark.parametrize("change_case", [str, str.upper])
+async def test_a_persons_own_synthetic_address_is_refused_with_a_reason(
+    client, cleanup_test_users, monkeypatch, sent, change_case
+):
+    """Verified, it would make the gate send them to sign in again forever."""
+    monkeypatch.setattr(settings, "launchpad_relink_runner", "skip")
+    sid = new_sid()
+
+    response = await submit(client, sid, change_case(_synthetic(sid)))
+
+    assert response.status_code == 400
+    assert "placeholder" in response.json()["detail"]
+    assert sent == []
+    assert await db.fetch_user(sid) is None
+
+    # A link mailed before this check existed.
+    await seed_pending(sid, _synthetic(sid), f"tok-{sid}")
+    await client.get(f"/api/verify?token=tok-{sid}", follow_redirects=False)
+    assert (await db.fetch_user(sid))["verified"] is False
+
+
+async def _resend(client, sid):
+    return await client.post(
+        "/api/email/resend", headers={"X-Auth-Request-Preferred-Username": sid}
+    )
+
+
+@pytest.mark.parametrize("verified_by_other", [False, True])
+async def test_resend_does_not_mail_what_submit_refused_to_mail(
+    client, cleanup_test_users, sent, verified_by_other
+):
+    other, sid = new_sid(), new_sid()
+    real = new_email()
+    await seed_relinked(other, real)
+    await submit(client, sid, real if verified_by_other else _synthetic(other))
+
+    response = await _resend(client, sid)
+
+    assert (response.status_code, response.json()) == (200, {"status": "ok"})
+    assert sent == []
+
+
+async def test_resend_still_mails_an_ordinary_address(client, cleanup_test_users, sent):
+    sid, address = new_sid(), new_email()
+    await submit(client, sid, address)
+    await _resend(client, sid)
+    assert [to for to, _ in sent] == [address, address]
 
 
 async def test_someone_who_verified_one_earlier_is_left_alone(client, cleanup_test_users):

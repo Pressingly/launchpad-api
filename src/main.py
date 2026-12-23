@@ -453,6 +453,16 @@ async def submit_email(
             ),
         )
 
+    # Said out loud, unlike the refusals below: it is the caller's own id.
+    if str(payload.email).lower() == f"{sid}@{settings.synthetic_email_domain}".lower():
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "This is the placeholder address of your mPass, not a mailbox. "
+                "Enter an email address where you receive mail."
+            ),
+        )
+
     # Checked, not consumed. Quota tracks messages sent, not requests received:
     # counting the 409 below would let a stale client re-clicking an error it
     # cannot resolve walk a user -- and eventually the platform-wide ceiling --
@@ -658,6 +668,11 @@ async def resend_verification(
         raise HTTPException(status_code=409, detail="Already verified")
 
     await rate_limit.consume("resend", sid)
+    if await db.address_taken(user["real_email"], sid):
+        # Same silence as submit_email, which did not send to it either.
+        logger.info("resend: address belongs to another account, suppressing send")
+        return {"status": "ok"}
+
     background_tasks.add_task(
         _deliver_verification_email,
         purpose="resend",
