@@ -1,5 +1,6 @@
 """Postgres connection pool and queries for launchpad-api."""
 import hashlib
+import re
 from datetime import datetime
 from typing import Optional
 
@@ -243,15 +244,7 @@ async def submit_email(
             # becomes two verified principals across all five apps -- the
             # orphaning this whole change exists to prevent. The probe must
             # match the index or it misses the same cases.
-            collision = await conn.fetchval(
-                """
-                SELECT TRUE FROM foss_users
-                WHERE lower(real_email) = lower($1)
-                  AND verified = TRUE AND synthetic_id <> $2
-                LIMIT 1
-                """,
-                email, synthetic_id,
-            )
+            collision = await _address_taken(conn, email, synthetic_id)
 
             # A collision row *replaces* the submit_email row rather than
             # supplementing it. foss_users_audit is the compliance artifact and
@@ -268,7 +261,7 @@ async def submit_email(
                 ip_address=ip_address,
                 user_agent=user_agent,
             )
-            _collision = bool(collision)
+            _collision = collision
 
     # Outside the transaction, so the memo is never dropped for a write that
     # then rolls back. The memo carries the address, and a correction changes
@@ -324,11 +317,40 @@ _CONSUME_TOKEN_COMPLETE = """
 """
 
 
+# An mPass number, which is the Cognito username and so the synthetic_id:
+# moneta-core-authz builds it as '1' + 5 + 9 digits + a check digit
+# (mpass_service.get_mpass_number) and its record accepts nothing else.
+_MPASS_NUMBER = re.compile(r"[0-9]{16}")
+
+
+async def _is_synthetic_address(conn: asyncpg.Connection, email: str) -> bool:
+    """Whether the address is, or could pass for, someone's
+    <mPass id>@SYNTHETIC_EMAIL_DOMAIN, known here or not.
+
+    That domain also has ordinary mailboxes (jane@), which are fine. None is
+    refused by the two shape rules: a mailbox there is plain ASCII, and 16 digits
+    is an mPass number. Non-ASCII is refused because some databases compare
+    accented and full-width characters equal to the plain ones."""
+    local_part, _, domain = email.rpartition("@")
+    if domain.lower() != settings.synthetic_email_domain.lower():
+        return False
+    if not local_part.isascii() or _MPASS_NUMBER.fullmatch(local_part):
+        return True
+    return bool(await conn.fetchval(
+        "SELECT TRUE FROM foss_users WHERE lower(synthetic_id) = lower($1) LIMIT 1",
+        local_part,
+    ))
+
+
 async def _address_taken(conn: asyncpg.Connection, email: str, synthetic_id: str) -> bool:
+    """Whether this person may not verify the address: a different person has
+    verified it, or it is a synthetic address. Apps match accounts on the email
+    string, so verifying someone's synthetic address would sign this person in
+    as them, and verifying their own would leave the gate refreshing forever."""
     # lower(), matching idx_foss_users_email, for the reason spelled out in
     # submit_email: EmailStr normalises only the domain, so a case-sensitive
     # probe misses exactly the duplicates that index exists to catch.
-    return bool(await conn.fetchval(
+    if await conn.fetchval(
         """
         SELECT TRUE FROM foss_users
         WHERE lower(real_email) = lower($1)
@@ -336,7 +358,16 @@ async def _address_taken(conn: asyncpg.Connection, email: str, synthetic_id: str
         LIMIT 1
         """,
         email, synthetic_id,
-    ))
+    ):
+        return True
+    return await _is_synthetic_address(conn, email)
+
+
+async def address_taken(email: str, synthetic_id: str) -> bool:
+    """_address_taken on its own connection, for the resend route."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await _address_taken(conn, email, synthetic_id)
 
 
 async def _consume_verification_token(
