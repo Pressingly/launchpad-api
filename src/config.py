@@ -100,6 +100,14 @@ class Settings(BaseSettings):
     # is the right source for it.
     launchpad_relink_runner: str = ""
 
+    # One copy for every SMB (src/shared.py). Off: one copy per tenant.
+    # PLATFORM_DOMAIN is then the shared portal, with apps at
+    # <app>.<smb>.<PLATFORM_DOMAIN>.
+    launchpad_shared_mode: bool = False
+    # What foss-signin-broker presents to /internal/signin/identity. Same name
+    # as the broker's own setting.
+    launchpad_broker_token: str = ""
+
     @field_validator("launchpad_relink_runner", mode="before")
     @classmethod
     def _strip_relink_runner(cls, v):

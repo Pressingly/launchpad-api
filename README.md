@@ -25,6 +25,7 @@ the verification email.
 | `POST /api/email` | mpass-auth | Submit an address to verify |
 | `POST /api/email/resend` | mpass-auth | Resend the verification email |
 | `POST /api/dismiss` | mpass-auth | Retired, always 410 |
+| `POST /internal/signin/identity` | the broker's bearer token | [Shared mode](#shared-mode) only, 404 otherwise. In-cluster: never route it from outside |
 
 ### Routing: cross-repo invariant
 
@@ -67,6 +68,62 @@ full contract with defaults. The ones a deployment must set:
   - `runner`: exists only for Moneta's retiring relink-runner, which is not part
     of this repository.
   - Empty: nothing completes a user, and the ops override refuses.
+
+## Shared mode
+
+Off by default. `LAUNCHPAD_SHARED_MODE=true` makes one copy serve every SMB, with
+the portal at `PLATFORM_DOMAIN` (`appbox.askii.ai`) and apps at
+`<app>.<smb>.<PLATFORM_DOMAIN>`. It also needs `LAUNCHPAD_BROKER_TOKEN` (32
+characters or more, the value foss-signin-broker has under the same name) and
+`SYNTHETIC_EMAIL_DOMAIN`, or the service refuses to start.
+
+**The lock.** Before anything else, `/api/authz` works out the SMB from
+`X-Forwarded-Host` and lets a request go on only when `X-Auth-Request-Groups` is
+exactly that SMB's corporate ID and the SMB is active. Otherwise 403
+`smb_access_denied` (the log says why), or 503 when the list cannot be read. An
+SMB read from the database is remembered for `GATE_CACHE_TTL_SECONDS`, so pausing
+one takes up to that long at the gate.
+
+**The deployment must:**
+
+- set `trustForwardHeader: false` on the `verify-gate` middleware. With `true`,
+  Traefik v3.2.0 passes on the `X-Forwarded-Host` the client sent, because its
+  entry point trusts the load balancer's addresses, and a client could name its
+  own SMB's host while opening another's. The gate answers 503
+  `gate_misconfigured` to every request that shows this setting is wrong;
+- keep `X-Auth-Request-Groups` in the `authResponseHeaders` of the oauth2-proxy
+  middleware, in front of the gate, with `OIDC_GROUPS_CLAIM=custom:corporate_id`;
+- put the gate on every app router.
+
+**The SMB list** is the `smbs` table, filled from a reviewed JSON file:
+
+```bash
+MIGRATE_DATABASE_URL=... python -m src.sync_smbs smbs.json          # shows the changes
+MIGRATE_DATABASE_URL=... python -m src.sync_smbs smbs.json --apply
+# [{"key": "acme", "corporate_id": "<uuid>", "name": "Acme", "active": true}]
+```
+
+An SMB missing from the file is paused. A file, because SMBs are added by a
+reviewed deployment change and foss-portal has no such feed today; a table,
+because then every replica agrees and pausing needs no restart. The service reads
+it only through `SmbDirectory` ([src/smbs.py](src/smbs.py)), and its own database
+role cannot write it.
+
+**The broker's question** is answered per
+[the contract](tests/contracts/launchpad-signin-identity.openapi.yaml), a copy of
+the file in foss-signin-broker. Change it there first.
+
+**Merging the tenants' people** into the shared database:
+
+```bash
+MERGE_TARGET_DATABASE_URL=... ACME_DSN=... BYTETECH_DSN=... \
+  python -m src.merge_tenants --source acme=ACME_DSN --source bytetech=BYTETECH_DSN
+```
+
+It reports people found in two SMBs, addresses verified by two people, and
+addresses that are someone else's synthetic address, and writes nothing without
+`--apply`, which refuses while any conflict is left. Only `foss_users` moves.
+Keep the tenants' databases: `foss_users_audit`, the consent record, stays there.
 
 ## Database
 
@@ -129,6 +186,10 @@ The suite needs PostgreSQL, Mailpit and Valkey, reachable as `postgres`,
 builds the schema exactly as a deployment does, bootstrap then migrate, and
 runs `python -m pytest`. `TEST_ADMIN_DSN` points the schema and grant tests at a
 superuser connection.
+
+`tests/test_traefik_forwardauth.py` needs a Traefik v3.2.0 binary in `TRAEFIK_BIN`
+and is skipped without one, so CI does not run it. Run it before changing the
+Traefik version or the gate's middleware.
 
 ## Docker
 

@@ -120,6 +120,17 @@ async def fetch_user(synthetic_id: str) -> Optional[dict]:
     return dict(row) if row else None
 
 
+async def fetch_verified_email(synthetic_id: str) -> Optional[str]:
+    """The address the apps know this person by, or None when they have not
+    verified one. The same query mpass-auth-proxy runs."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchval(
+            "SELECT real_email FROM foss_users WHERE synthetic_id = $1 AND verified = TRUE",
+            synthetic_id,
+        )
+
+
 async def _insert_audit(
     conn: asyncpg.Connection,
     synthetic_id: str,
@@ -243,15 +254,7 @@ async def submit_email(
             # becomes two verified principals across all five apps -- the
             # orphaning this whole change exists to prevent. The probe must
             # match the index or it misses the same cases.
-            collision = await conn.fetchval(
-                """
-                SELECT TRUE FROM foss_users
-                WHERE lower(real_email) = lower($1)
-                  AND verified = TRUE AND synthetic_id <> $2
-                LIMIT 1
-                """,
-                email, synthetic_id,
-            )
+            collision = await _address_taken(conn, email, synthetic_id)
 
             # A collision row *replaces* the submit_email row rather than
             # supplementing it. foss_users_audit is the compliance artifact and
@@ -268,7 +271,7 @@ async def submit_email(
                 ip_address=ip_address,
                 user_agent=user_agent,
             )
-            _collision = bool(collision)
+            _collision = collision
 
     # Outside the transaction, so the memo is never dropped for a write that
     # then rolls back. The memo carries the address, and a correction changes
@@ -325,10 +328,16 @@ _CONSUME_TOKEN_COMPLETE = """
 
 
 async def _address_taken(conn: asyncpg.Connection, email: str, synthetic_id: str) -> bool:
+    """Whether the address already stands for a different person: verified by
+    them, or their synthetic address (<their mPass id>@SYNTHETIC_EMAIL_DOMAIN).
+
+    Apps match accounts on the email string, so verifying the second kind would
+    sign this person in as the other one. Only people with a foss_users row can
+    be recognised."""
     # lower(), matching idx_foss_users_email, for the reason spelled out in
     # submit_email: EmailStr normalises only the domain, so a case-sensitive
     # probe misses exactly the duplicates that index exists to catch.
-    return bool(await conn.fetchval(
+    if await conn.fetchval(
         """
         SELECT TRUE FROM foss_users
         WHERE lower(real_email) = lower($1)
@@ -336,6 +345,19 @@ async def _address_taken(conn: asyncpg.Connection, email: str, synthetic_id: str
         LIMIT 1
         """,
         email, synthetic_id,
+    ):
+        return True
+
+    local_part, _, domain = email.rpartition("@")
+    if domain.lower() != settings.synthetic_email_domain.lower():
+        return False
+    return bool(await conn.fetchval(
+        """
+        SELECT TRUE FROM foss_users
+        WHERE lower(synthetic_id) = lower($1) AND synthetic_id <> $2
+        LIMIT 1
+        """,
+        local_part, synthetic_id,
     ))
 
 
