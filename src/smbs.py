@@ -5,6 +5,7 @@ Everything that needs an SMB goes through `directory`, so the gate (host -> SMB
 use two lists that disagree. Rows are written by src/sync_smbs.py; a later feed
 from foss-portal replaces that writer, or this class, and nothing else.
 """
+import json
 import time
 from dataclasses import dataclass
 from typing import Optional, Protocol
@@ -19,6 +20,7 @@ class Smb:
     corporate_id: str
     name: str
     active: bool
+    apps: dict[str, str]  # app -> first label of its address
 
 
 class SmbDirectory(Protocol):
@@ -55,12 +57,15 @@ class PostgresSmbDirectory:
         pool = await db.get_pool()
         async with pool.acquire() as conn:
             row = await conn.fetchrow(
-                f"SELECT smb_key, corporate_id, name, active FROM smbs WHERE {column} = $1",
+                f"SELECT smb_key, corporate_id, name, active, apps FROM smbs WHERE {column} = $1",
                 value,
             )
         if row is None:
             return None
-        return Smb(row["smb_key"], row["corporate_id"], row["name"], row["active"])
+        return Smb(
+            row["smb_key"], row["corporate_id"], row["name"], row["active"],
+            json.loads(row["apps"]),
+        )
 
     def clear(self) -> None:
         self._by_key.clear()
