@@ -343,6 +343,11 @@ CREATE TABLE IF NOT EXISTS smbs (
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- {app: first label of its address}, the apps this SMB has. Only a label, so an
+-- SMB's list cannot name an address outside <smb>.<domain>.
+ALTER TABLE smbs
+    ADD COLUMN IF NOT EXISTS apps JSONB NOT NULL DEFAULT '{}';
+
 COMMENT ON COLUMN smbs.corporate_id IS
     'The Cognito custom:corporate_id claim, compared verbatim.';
 
