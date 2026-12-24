@@ -25,6 +25,7 @@ the verification email.
 | `POST /api/email` | mpass-auth | Submit an address to verify |
 | `POST /api/email/resend` | mpass-auth | Resend the verification email |
 | `POST /api/dismiss` | mpass-auth | Retired, always 410 |
+| `GET /api/smb` | mpass-auth | The caller's SMB and its apps, for the portal. [Shared mode](#shared-mode) only, 404 otherwise |
 | `POST /internal/signin/identity` | the broker's bearer token | [Shared mode](#shared-mode) only, 404 otherwise. In-cluster: never route it from outside |
 
 ### Routing: cross-repo invariant
@@ -107,13 +108,24 @@ And for every router on an app host **without** `verify-gate`: it is on a review
 list of public routes, and it empties the same five headers. The gate does nothing
 there. oauth2-proxy also needs `OIDC_GROUPS_CLAIM=custom:corporate_id`.
 
+**The portal's question.** `GET /api/smb` answers
+`{"name": "Acme", "apps": {"plane": "https://pm.acme.appbox.askii.ai"}}` for the SMB whose
+corporate ID is in `X-Auth-Request-Groups`. It reads nothing else of the request, so a
+browser cannot ask for another SMB. No active SMB with that ID: 403 `smb_access_denied`.
+The list cannot be read: 503. Like `/api/me`, it believes the header, so its router needs
+the first and second step of point 2 above.
+
 **The SMB list** is the `smbs` table, filled from a reviewed JSON file:
 
 ```bash
 MIGRATE_DATABASE_URL=... python -m src.sync_smbs smbs.json          # shows the changes
 MIGRATE_DATABASE_URL=... python -m src.sync_smbs smbs.json --apply
-# [{"key": "acme", "corporate_id": "<uuid>", "name": "Acme", "active": true}]
+# [{"key": "acme", "corporate_id": "<uuid>", "name": "Acme", "active": true,
+#   "apps": {"plane": "pm", "twenty": "crm"}}]
 ```
+
+`apps` names each app and the first label of its address: `pm.acme.<PLATFORM_DOMAIN>`.
+It is only what the portal page shows; which hosts open is the lock's decision.
 
 An SMB missing from the file is paused and keeps its corporate ID, so a rename must
 also list the old key, paused, with another value. A file, because SMBs are added by a

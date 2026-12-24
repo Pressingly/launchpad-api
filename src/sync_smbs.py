@@ -4,7 +4,11 @@
 
 The file is the whole list:
 
-    [{"key": "acme", "corporate_id": "<uuid>", "name": "Acme", "active": true}]
+    [{"key": "acme", "corporate_id": "<uuid>", "name": "Acme", "active": true,
+      "apps": {"plane": "pm"}}]
+
+`apps` is what the portal page lists: app -> first label of its address, here
+pm.acme.<domain>. Without it the page lists no apps.
 
 An SMB missing from the file is paused, never deleted, and keeps its corporate
 ID. To rename one, list the new key with the corporate ID and the old key, paused,
@@ -19,6 +23,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Annotated
 
 import asyncpg
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter, ValidationError
@@ -26,14 +31,18 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter, Vali
 from src.migrate import DSN_ENV
 
 
+Label = Annotated[str, Field(pattern=r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")]
+
+
 class SmbEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    key: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+    key: Label
     # The broker accepts exactly this shape (foss-signin-broker central.py).
     corporate_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
     name: str = Field(min_length=1)
     active: StrictBool
+    apps: dict[Label, Label] = {}
 
 
 class SyncRefused(Exception):
@@ -63,15 +72,17 @@ async def sync(dsn: str, entries: list[SmbEntry], *, apply: bool) -> list[str]:
             if apply:
                 await conn.execute("LOCK TABLE smbs IN SHARE ROW EXCLUSIVE MODE")
             current = {
-                row["smb_key"]: (row["corporate_id"], row["name"], row["active"])
+                row["smb_key"]: (
+                    row["corporate_id"], row["name"], row["active"], json.loads(row["apps"]),
+                )
                 for row in await conn.fetch("SELECT * FROM smbs")
             }
-            wanted = {e.key: (e.corporate_id, e.name, e.active) for e in entries}
-            for key, (corporate_id, name, _) in current.items():
-                wanted.setdefault(key, (corporate_id, name, False))
+            wanted = {e.key: (e.corporate_id, e.name, e.active, e.apps) for e in entries}
+            for key, (corporate_id, name, _, apps) in current.items():
+                wanted.setdefault(key, (corporate_id, name, False, apps))
 
             owners: dict[str, list[str]] = {}
-            for key, (corporate_id, _, _) in sorted(wanted.items()):
+            for key, (corporate_id, *_) in sorted(wanted.items()):
                 owners.setdefault(corporate_id, []).append(key)
             for corporate_id, keys in owners.items():
                 if len(keys) > 1:
@@ -97,13 +108,13 @@ async def sync(dsn: str, entries: list[SmbEntry], *, apply: bool) -> list[str]:
                 if apply:
                     await conn.execute(
                         """
-                        INSERT INTO smbs (smb_key, corporate_id, name, active)
-                        VALUES ($1, $2, $3, $4)
+                        INSERT INTO smbs (smb_key, corporate_id, name, active, apps)
+                        VALUES ($1, $2, $3, $4, $5::jsonb)
                         ON CONFLICT (smb_key) DO UPDATE
                         SET corporate_id = EXCLUDED.corporate_id, name = EXCLUDED.name,
-                            active = EXCLUDED.active, updated_at = now()
+                            active = EXCLUDED.active, apps = EXCLUDED.apps, updated_at = now()
                         """,
-                        key, *new,
+                        key, *new[:-1], json.dumps(new[-1]),
                     )
             return changes
     finally:

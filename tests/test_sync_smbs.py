@@ -42,6 +42,19 @@ async def test_apply_adds_updates_and_pauses_what_is_missing(shared_mode):
     assert await _sync(entries, apply=False) == []
 
 
+async def _apps(conn, key):
+    return json.loads(await conn.fetchval("SELECT apps FROM smbs WHERE smb_key = $1", key))
+
+
+async def test_apps_are_written_changed_and_emptied(shared_mode):
+    others = [entry(OTHER), entry(PAUSED, active=False)]
+    for apps in ({"plane": "pm"}, {"plane": "pm", "twenty": "crm"}, {}):
+        entries = [{**entry(ACTIVE), "apps": apps}, *others]
+        assert len([c for c in await _sync(entries, apply=True) if c.startswith(ACTIVE)]) == 1
+        assert await _apps(shared_mode, ACTIVE) == apps
+        assert await _sync(entries, apply=False) == []
+
+
 async def _corporate_ids(conn):
     rows = await conn.fetch("SELECT smb_key, corporate_id FROM smbs WHERE smb_key LIKE 'test-%'")
     return dict(tuple(row) for row in rows)
@@ -87,6 +100,10 @@ async def test_a_rename_that_retires_the_old_key_works(shared_mode):
     [{**NEW, "corporate_id": ""}],
     [{**NEW, "active": "yes"}],
     [{**NEW, "typo": 1}],
+    [{**NEW, "apps": ["plane"]}],
+    [{**NEW, "apps": {"plane": "pm.other"}}],
+    [{**NEW, "apps": {"plane": "evil.example/"}}],
+    [{**NEW, "apps": {"Plane": "pm"}}],
     [{k: v for k, v in NEW.items() if k != "active"}],
 ])
 def test_a_bad_file_is_refused(entries):
