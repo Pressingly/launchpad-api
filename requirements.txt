@@ -8,3 +8,5 @@ email-validator==2.2.0
 jinja2==3.1.4
 # Same pin as mpass-auth-proxy, so the two services do not diverge.
 redis[hiredis]==5.2.1
+# Verifies the RS256 signature on Askii's Lago webhooks (src/seats.py).
+PyJWT[crypto]==2.10.1
