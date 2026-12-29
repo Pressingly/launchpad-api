@@ -176,6 +176,34 @@ async def test_a_webhook_signed_by_another_key_is_refused(client, lago):
     assert await _seat(lago, sub["lago_id"]) is None
 
 
+async def test_a_token_whose_inner_algorithm_is_swapped_is_refused(client, lago):
+    """Algorithm confusion: verification pins RS256, so a token whose header
+    claims HS256 (the public key abused as an HMAC secret) or alg=none must not
+    pass -- PyJWT rejects the header alg before the key is ever used. Tokens are
+    hand-assembled because PyJWT itself refuses to HMAC-sign with an RSA key."""
+    import hashlib
+    import hmac
+
+    sub = _subscription()
+    payload = _payload("subscription.started", sub)
+
+    def _seg(obj):
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
+
+    claims = _seg({"data": json.dumps(payload), "iss": ISSUER})
+
+    hs_input = _seg({"alg": "HS256", "typ": "JWT"}) + "." + claims
+    hs_sig = base64.urlsafe_b64encode(
+        hmac.new(LAGO_PUBLIC_PEM.encode(), hs_input.encode(), hashlib.sha256).digest()
+    ).rstrip(b"=").decode()
+    assert (await _send(client, payload, signature=hs_input + "." + hs_sig)).status_code == 401
+
+    unsigned = _seg({"alg": "none", "typ": "JWT"}) + "." + claims + "."
+    assert (await _send(client, payload, signature=unsigned)).status_code == 401
+
+    assert await _seat(lago, sub["lago_id"]) is None
+
+
 @pytest.mark.parametrize("signature,algorithm", [("", "jwt"), ("not-a-jwt", "jwt"), (None, "hmac")])
 async def test_a_missing_malformed_or_non_jwt_signature_is_refused(client, lago, signature, algorithm):
     sub = _subscription()
