@@ -1,6 +1,6 @@
 name: tests
 
-# The schema is built exactly the way a deployment builds it -- sql/bootstrap.sql
+# The schema is built exactly the way a deployment builds it -- sql/bootstrap.sh
 # as superuser, then `python -m src.migrate` -- so the suite verifies the DDL the
 # image ships rather than a second copy of it.
 
@@ -79,8 +79,8 @@ jobs:
           apt-get install -y -qq --no-install-recommends postgresql-client
           psql -h postgres -U postgres -d postgres -v ON_ERROR_STOP=1 \
             -c "CREATE ROLE managed_admin WITH LOGIN CREATEDB CREATEROLE PASSWORD 'pw'"
-          psql -h postgres -U managed_admin -d postgres -f sql/bootstrap.sql
-          psql -h postgres -U postgres -d postgres -f sql/bootstrap.sql
+          sh sql/bootstrap.sh -h postgres -U managed_admin -d postgres
+          sh sql/bootstrap.sh -h postgres -U postgres -d postgres
 
       - name: Install dependencies
         run: pip install --no-cache-dir -r requirements.txt -r requirements-test.txt

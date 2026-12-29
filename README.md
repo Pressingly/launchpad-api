@@ -200,11 +200,13 @@ Two steps, in this order, on every deploy. Both are idempotent.
 
    ```bash
    LAUNCHPAD_DB_PASSWORD=... LAUNCHPAD_MPASS_DB_PASSWORD=... \
-     psql "postgresql://postgres:<pw>@<host>:5432/postgres" -f sql/bootstrap.sql
+     sh sql/bootstrap.sh "postgresql://postgres:<pw>@<host>:5432/postgres"
    ```
 
    The DSN must name the maintenance database (`postgres`), since `launchpad`
-   does not exist on the first run. Needs psql 15 or later (`\getenv`).
+   does not exist on the first run. Needs `psql` and `setsid`, as in the postgres
+   images. The passwords reach the server only as hashes; running `bootstrap.sql`
+   alone creates the roles but sets no password.
 
    Where the platform manages roles itself (for example CloudNativePG managed
    roles), create the same database, roles and `CONNECT` grant there instead.
