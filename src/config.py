@@ -108,6 +108,33 @@ class Settings(BaseSettings):
     # as the broker's own setting.
     launchpad_broker_token: str = ""
 
+    # Appbox seats (src/seats.py), from Askii's Lago. POST /webhooks/lago exists
+    # only while the key is set. The key is Lago's webhook public key, as
+    # GET /api/v1/webhooks/json_public_key returns it (base64 of the PEM) or the
+    # PEM itself. It is public: verifying needs no Lago credential, and
+    # launchpad-api never calls Lago.
+    lago_webhook_public_key: str = ""
+    # The `iss` Lago puts in each signature (its LAGO_API_URL). Optional; when
+    # set, a webhook from any other Lago is refused.
+    lago_webhook_issuer: str = ""
+    # Only subscriptions to plans whose code starts with this hold a seat.
+    seat_plan_code_prefix: str = "appbox_"
+    # Where GET /api/seat sends a member to buy or manage their seat: Askii's
+    # paywall and subscription pages. Shown by the portal as "Get Appbox" /
+    # "Manage". Each is omitted from the response until it is set.
+    appbox_get_url: str = ""
+    appbox_manage_url: str = ""
+    # Seat gate (DISTRI-4199 P3 observe, DISTRI-4201 P6 enforce). The edge gate
+    # (/api/authz) consults it only while seats are on (lago_webhook_public_key
+    # set):
+    #   "off"      -- do nothing (default);
+    #   "observe"  -- log would_deny for a signed-in person with no active seat,
+    #                 but still let them through. The observation never changes
+    #                 the gate's answer and a seat-lookup error is swallowed, so
+    #                 turning it on cannot lock anyone out;
+    #   "enforce"  -- reserved for P6; the gate will refuse. Not implemented here.
+    seat_gate_mode: str = "off"
+
     @field_validator("launchpad_relink_runner", mode="before")
     @classmethod
     def _strip_relink_runner(cls, v):
@@ -129,6 +156,14 @@ class Settings(BaseSettings):
         a trailing space here and not there means REFRESH never matches and a
         verified user is waved through still carrying the synthetic address."""
         return v.strip() if isinstance(v, str) else v
+
+    @field_validator("seat_gate_mode", mode="before")
+    @classmethod
+    def _normalize_seat_gate_mode(cls, v):
+        """Trim and lower-case so SEAT_GATE_MODE="Observe " still matches. An
+        unknown value is left as-is and simply never equals a handled mode, so
+        the gate treats it as off rather than guessing."""
+        return v.strip().lower() if isinstance(v, str) else v
 
     class Config:
         env_file = ".env"
