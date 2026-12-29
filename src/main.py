@@ -10,7 +10,7 @@ from urllib.parse import quote
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
-from src import consent_text, db, email_sender, rate_limit, shared
+from src import consent_text, db, email_sender, rate_limit, seats, shared
 from src.gate import GateAction, decide_gate, verified_state
 from src.gate import evict as gate_evict
 from src.config import RELINK_SKIP, settings
@@ -57,12 +57,14 @@ async def lifespan(app: FastAPI):
     # a database password so tests that do not need one can run.
     _require_db_password()
     shared.require_settings()
+    seats.require_settings()
     _warn_if_dev_smtp_in_prod(settings.smtp_host)
     yield
 
 
 app = FastAPI(title="launchpad-api", docs_url=None, redoc_url=None, lifespan=lifespan)
 app.include_router(shared.router)
+app.include_router(seats.router)
 
 
 def _client_ip(request: Request) -> Optional[str]:
@@ -218,6 +220,30 @@ async def get_me(x_auth_request_preferred_username: str = Header(default="")):
     )
 
 
+async def _observe_seat(sub: str, host: str) -> None:
+    """DISTRI-4199 (P3) gate observe mode. Log a request the seat gate WOULD deny
+    -- a signed-in person with no active seat -- without changing the gate's
+    answer. Enforcing is P6 (DISTRI-4201).
+
+    Deliberately never raises: a seat-lookup failure is logged at debug and
+    swallowed, so switching SEAT_GATE_MODE to "observe" can neither lock anyone
+    out nor turn a launchpad DB blip into a fail-closed gate. No-op unless
+    observe is on and seats are configured."""
+    if settings.seat_gate_mode != "observe" or not settings.lago_webhook_public_key:
+        return
+    sub = sub.strip()
+    if not sub:
+        return
+    try:
+        if not await seats.has_active_seat(sub):
+            logger.warning("authz seat observe: would_deny sub=%s host=%s", sub, host)
+    except Exception as exc:  # noqa: BLE001 -- observe must not break the gate
+        logger.debug(
+            "authz seat observe: lookup failed sub=%s: %s: %s",
+            sub, type(exc).__name__, exc,
+        )
+
+
 @app.get("/api/authz")
 async def authz(
     request: Request,
@@ -338,6 +364,8 @@ async def authz(
         synthetic_domain=settings.synthetic_email_domain,
     )
     if action is GateAction.ALLOW:
+        # Observe only: logs a would-be seat denial, never changes this 200.
+        await _observe_seat(x_auth_request_user, host)
         return Response(status_code=200)
 
     if action is GateAction.REFRESH:

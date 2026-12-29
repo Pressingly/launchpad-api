@@ -345,3 +345,100 @@ async def test_authz_all_identity_headers_absent_still_401s_immediately(client):
     )
     assert r.status_code == 401
     assert r.json()["detail"] == "missing identity"
+
+
+# -----------------------------------------------------------------------------
+# Seat gate, observe mode (DISTRI-4199 P3). The gate logs a would-be seat denial
+# on the ALLOW path but never changes the answer; enforcing is P6.
+# -----------------------------------------------------------------------------
+import logging  # noqa: E402
+
+from src import seats  # noqa: E402
+
+_PUBLIC_PEM = "-----BEGIN PUBLIC KEY-----\nstub\n-----END PUBLIC KEY-----"
+
+
+@pytest.fixture
+async def seat_observe(monkeypatch, admin_conn):
+    """A user the gate ALLOWs, with seats on and the gate in observe mode.
+
+    Returns (headers, sub): the three identity headers that reach ALLOW plus the
+    Cognito sub the seat is keyed by. Each seeded seat uses a `test_` sub so the
+    teardown sweep catches it."""
+    sid = f"test_{secrets.token_hex(4)}"
+    sub = f"test_{secrets.token_hex(4)}"
+    await _mk_relinked(sid, "jane@corp.com")
+    gate._clear_cache()
+    monkeypatch.setattr(settings, "lago_webhook_public_key", _PUBLIC_PEM)
+    monkeypatch.setattr(settings, "seat_gate_mode", "observe")
+    headers = {
+        "X-Auth-Request-Preferred-Username": sid,
+        "X-Auth-Request-Email": "jane@corp.com",
+        "X-Auth-Request-User": sub,
+        "Accept": "text/html",
+    }
+    yield headers, sub
+    await admin_conn.execute("DELETE FROM seats WHERE cognito_sub LIKE 'test_%'")
+
+
+async def _seed_seat(conn, sub, status="active"):
+    import uuid
+    from datetime import datetime, timezone
+
+    await conn.execute(
+        """
+        INSERT INTO seats (lago_subscription_id, cognito_sub, plan_code, status, started_at, ends_at)
+        VALUES ($1, $2, 'appbox_monthly_4_usd', $3, $4, $5)
+        """,
+        f"test_{uuid.uuid4()}", sub, status,
+        datetime(2026, 12, 1, tzinfo=timezone.utc),
+        None if status == "active" else datetime(2026, 12, 20, tzinfo=timezone.utc),
+    )
+
+
+async def test_authz_observe_logs_would_deny_without_seat(
+    client, cleanup_test_users, seat_observe, caplog
+):
+    headers, _sub = seat_observe
+    with caplog.at_level(logging.WARNING, logger="src.main"):
+        r = await client.get("/api/authz", headers=headers)
+    assert r.status_code == 200  # observe never changes the answer
+    assert any("would_deny" in rec.getMessage() for rec in caplog.records)
+
+
+async def test_authz_observe_silent_with_active_seat(
+    client, cleanup_test_users, seat_observe, admin_conn, caplog
+):
+    headers, sub = seat_observe
+    await _seed_seat(admin_conn, sub)
+    with caplog.at_level(logging.WARNING, logger="src.main"):
+        r = await client.get("/api/authz", headers=headers)
+    assert r.status_code == 200
+    assert not any("would_deny" in rec.getMessage() for rec in caplog.records)
+
+
+async def test_authz_observe_off_never_logs(
+    client, cleanup_test_users, seat_observe, caplog, monkeypatch
+):
+    headers, _sub = seat_observe  # no seat seeded, but mode is off
+    monkeypatch.setattr(settings, "seat_gate_mode", "off")
+    with caplog.at_level(logging.WARNING, logger="src.main"):
+        r = await client.get("/api/authz", headers=headers)
+    assert r.status_code == 200
+    assert not any("would_deny" in rec.getMessage() for rec in caplog.records)
+
+
+async def test_authz_observe_swallows_seat_lookup_error(
+    client, cleanup_test_users, seat_observe, caplog, monkeypatch
+):
+    """A seat-lookup failure must not break the gate or deny would_deny-free."""
+    headers, _sub = seat_observe
+
+    async def _boom(_sub):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(seats, "has_active_seat", _boom)
+    with caplog.at_level(logging.WARNING, logger="src.main"):
+        r = await client.get("/api/authz", headers=headers)
+    assert r.status_code == 200  # still allowed, error swallowed
+    assert not any("would_deny" in rec.getMessage() for rec in caplog.records)

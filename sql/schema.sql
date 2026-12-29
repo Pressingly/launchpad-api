@@ -352,6 +352,45 @@ COMMENT ON COLUMN smbs.corporate_id IS
     'The Cognito custom:corporate_id claim, compared verbatim.';
 
 -- -----------------------------------------------------------------------------
+-- seats: Appbox seats, one row per Lago subscription to an appbox_ plan, written
+-- from Askii's Lago webhooks (POST /webhooks/lago, src/seats.py). A person may
+-- hold several over time; they hold a seat while one of their rows is active.
+-- Termination is final: a terminated row is never reopened, because a signed
+-- start can be replayed under a new X-Lago-Unique-Key.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS seats (
+    lago_subscription_id  TEXT        PRIMARY KEY,
+    cognito_sub           TEXT        NOT NULL,
+    plan_code             TEXT        NOT NULL,
+    status                TEXT        NOT NULL
+        CONSTRAINT seats_status_check CHECK (status IN ('active', 'terminated')),
+    started_at            TIMESTAMPTZ,
+    ends_at               TIMESTAMPTZ,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_seats_cognito_sub
+    ON seats(cognito_sub);
+
+COMMENT ON COLUMN seats.lago_subscription_id IS
+    'The subscription''s lago_id.';
+
+COMMENT ON COLUMN seats.cognito_sub IS
+    'The Lago customer''s external_id, which on Askii''s Lago is the Cognito sub. NOT foss_users.synthetic_id, which is cognito:username. Fixed when the row is created.';
+
+-- -----------------------------------------------------------------------------
+-- lago_webhook_events: the X-Lago-Unique-Key of every seat webhook applied, so a
+-- Lago retry (same key) is acknowledged without being applied twice.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS lago_webhook_events (
+    unique_key            TEXT        PRIMARY KEY,
+    webhook_type          TEXT        NOT NULL,
+    lago_subscription_id  TEXT        NOT NULL,
+    received_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- -----------------------------------------------------------------------------
 -- Grants. No UPDATE or DELETE on the audit table: it is the consent record this
 -- feature exists to produce, and a leaked launchpad_api_user credential must not
 -- be able to erase it. mpass_auth_user gets a column-level SELECT because its
@@ -387,6 +426,13 @@ GRANT SELECT (synthetic_id, real_email, verified) ON foss_users TO mpass_auth_us
 -- Read-only: whoever can write smbs decides which SMB may open which host.
 REVOKE ALL ON smbs FROM launchpad_api_user, mpass_auth_user;
 GRANT SELECT                         ON smbs              TO launchpad_api_user;
+
+-- Seats are written only by launchpad-api's Lago webhook. No DELETE: a seat's
+-- history is what an SMB is billed against.
+REVOKE ALL ON seats FROM launchpad_api_user, mpass_auth_user;
+GRANT SELECT, INSERT, UPDATE         ON seats             TO launchpad_api_user;
+REVOKE ALL ON lago_webhook_events FROM launchpad_api_user, mpass_auth_user;
+GRANT SELECT, INSERT                 ON lago_webhook_events TO launchpad_api_user;
 
 REVOKE ALL ON buzz_identities FROM launchpad_api_user, mpass_auth_user;
 GRANT SELECT                         ON buzz_identities   TO launchpad_api_user;

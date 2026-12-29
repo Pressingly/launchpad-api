@@ -27,6 +27,8 @@ the verification email.
 | `POST /api/dismiss` | mpass-auth | Retired, always 410 |
 | `GET /api/smb` | mpass-auth | The caller's SMB and its apps, for the portal. [Shared mode](#shared-mode) only, 404 otherwise |
 | `POST /internal/signin/identity` | the broker's bearer token | [Shared mode](#shared-mode) only, 404 otherwise. In-cluster: never route it from outside |
+| `POST /webhooks/lago` | Lago's RS256 signature | Appbox seats from Askii's Lago. [Seats](#appbox-seats) only, 404 until `LAGO_WEBHOOK_PUBLIC_KEY` is set. Route it without oauth2-proxy |
+| `GET /api/seat` | mpass-auth | The caller's Appbox seat, for the portal. [Seats](#appbox-seats) only, 404 otherwise. Keyed by the Cognito `sub` in `X-Auth-Request-User` |
 
 ### Routing: cross-repo invariant
 
@@ -155,6 +157,34 @@ Only `foss_users` moves. Keep the tenants' databases, which still hold
 `foss_users_audit` (the consent record) and `buzz_identities` and `buzz_agents`
 (whose key is whose, and which keys are **revoked**). Do not turn Buzz on against
 the shared database before those two are moved: a revoked key would be unknown there.
+
+## Appbox seats
+
+Off until `LAGO_WEBHOOK_PUBLIC_KEY` is set. Askii's Lago then sends
+`subscription.started` and `subscription.terminated` to `POST /webhooks/lago`, and
+each subscription to a plan starting with `SEAT_PLAN_CODE_PREFIX` (`appbox_`)
+becomes a row in `seats`.
+
+- `LAGO_WEBHOOK_PUBLIC_KEY`: what `GET /api/v1/webhooks/json_public_key` on that
+  Lago returns (base64 of the PEM), or the PEM. Public, not a secret. The
+  endpoint must use the `jwt` signature algorithm.
+- `LAGO_WEBHOOK_ISSUER` (optional): that Lago's `LAGO_API_URL`; a webhook signed
+  by any other Lago is then refused.
+- On the Lago side, give the endpoint `included_plan_code_prefixes: ["appbox_"]`
+  and the two event types, so nothing else is sent.
+
+A seat belongs to the Lago customer's `external_id`, which on Askii's Lago is the
+Cognito `sub`: not the `cognito:username` that `foss_users.synthetic_id` holds.
+`GET /api/seat` is the read side, for the portal: it returns the signed-in
+person's seat (`active`, `ended` or `none`), keyed by the Cognito `sub` that
+oauth2-proxy forwards as `X-Auth-Request-User` -- not the mPass id `/api/me`
+returns. Set `APPBOX_GET_URL` and `APPBOX_MANAGE_URL` to have it return the
+Askii "Get Appbox" and "Manage" links; each is omitted until set.
+
+A retry (same `X-Lago-Unique-Key`) is acknowledged and not applied twice, and a
+terminated seat is never reopened. Answers: 200 for anything verified (`applied`,
+`duplicate`, or `ignored` for other events and plans), 401 for a bad signature,
+400 for an unusable seat webhook, 503 when the database is down so Lago retries.
 
 ## Database
 
